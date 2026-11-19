@@ -7,8 +7,8 @@
   "scripts": {
     "dev": "node --watch server.js",
     "start": "node server.js",
-    "check": "node --check server.js && node --check public/app.js && node --check scripts/test.js && node scripts/build.js",
-    "test": "node scripts/test.js",
+    "check": "node --check server.js && node --check public/app.js && node --check scripts/test.js && node --check scripts/test-vercel-storage.js && node scripts/build.js",
+    "test": "node scripts/test-vercel-storage.js && node scripts/test.js",
     "build": "node scripts/build.js"
   },
   "engines": {
