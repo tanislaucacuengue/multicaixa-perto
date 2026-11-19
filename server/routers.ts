@@ -46,8 +46,8 @@ export const appRouter = router({
       const category = requireString(input.category, "A categoria", 80);
       const description = requireString(input.description, "A descrição", 2000);
       const contact = typeof input.contactOptional === "string" ? input.contactOptional.trim().slice(0, 180) : null;
-      const forwarded = ctx.req.headers["x-forwarded-for"];
-      const remote = typeof forwarded === "string" ? forwarded.split(",")[0]?.trim() : ctx.req.ip;
+      // O proxy pode fornecer cabeçalhos forwarded controlados pelo cliente; o limiter usa apenas o IP que o Express determinou.
+      const remote = ctx.req.ip;
       const rateKey = `incident:${remote || "unknown"}`;
       if (!consumeIncidentSubmission(rateKey).allowed) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Foram recebidas várias ocorrências deste acesso. Tente novamente mais tarde." });
       const point = await getWaterPoint(pointId);
@@ -55,7 +55,12 @@ export const appRouter = router({
       const incident = await createIncident({ point, category, description, contactOptional: contact || null });
       return { code: incident?.code ?? "", state: incident?.state ?? "PENDENTE_DE_VERIFICACAO" };
     }),
-    track: publicProcedure.input((value: unknown) => requireString(value, "O código", 32)).query(({ input }) => getIncidentByCode(input)),
+    track: publicProcedure.input((value: unknown) => requireString(value, "O código", 32)).query(async ({ input }) => {
+      const result = await getIncidentByCode(input);
+      if (!result) return null;
+      const { contactOptional: _privateContact, ...publicIncident } = result.incident;
+      return { incident: publicIncident, point: result.point };
+    }),
     list: protectedProcedure.query(async ({ ctx }) => { canOperate(ctx.user.role); return listIncidents(); }),
     updateState: protectedProcedure.input((value: unknown) => recordInput(value)).mutation(async ({ ctx, input }) => {
       canOperate(ctx.user.role);
@@ -66,7 +71,9 @@ export const appRouter = router({
       const allowed = ["PENDENTE_DE_VERIFICACAO", "EM_ANALISE", "CONFIRMADA", "ENCAMINHADA", "RESOLVIDA", "REJEITADA", "FECHADA"];
       if (!allowed.includes(nextState)) throw new TRPCError({ code: "BAD_REQUEST", message: "Transição de estado inválida." });
       if (nextState === "REJEITADA" && observation.length < 8) throw new TRPCError({ code: "BAD_REQUEST", message: "Uma rejeição exige um motivo claro." });
-      return updateIncidentState(id, nextState, ctx.user.id, observation, input.assignedTo ? Number(input.assignedTo) : undefined);
+      const assignedTo = input.assignedTo === null || input.assignedTo === "" ? null : input.assignedTo === undefined ? undefined : Number(input.assignedTo);
+      if (assignedTo !== undefined && assignedTo !== null && (!Number.isInteger(assignedTo) || assignedTo < 1)) throw new TRPCError({ code: "BAD_REQUEST", message: "Responsável inválido." });
+      return updateIncidentState(id, nextState, ctx.user.id, observation, assignedTo);
     }),
   }),
   operations: router({

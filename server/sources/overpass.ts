@@ -20,6 +20,10 @@ const SOURCE = {
   note: "Registo cartográfico público. A presença no mapa não confirma funcionamento nem potabilidade.",
 };
 
+const RESPONSE_CACHE_TTL_MS = 60_000;
+let cachedResponse: { value: PointsResponse; expiresAt: number } | null = null;
+let inFlightResponse: Promise<PointsResponse> | null = null;
+
 type OverpassElement = {
   type: "node" | "way" | "relation";
   id: number;
@@ -91,29 +95,25 @@ async function fetchFromEndpoint(endpoint: string, query: string) {
       "User-Agent": "AquaPonto/0.1 (public water information prototype)",
     },
     body: new URLSearchParams({ data: query }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok) throw new Error(`Overpass respondeu com HTTP ${response.status}`);
   return (await response.json()) as OverpassResponse;
 }
 
-async function fetchOverpass(): Promise<PointsResponse> {
+async function fetchOverpassUncached(): Promise<PointsResponse> {
   const fetchedAt = new Date().toISOString();
   const query = buildQuery();
-  const errors: string[] = [];
-
-  for (const endpoint of OVERPASS_ENDPOINTS) {
-    try {
-      const payload = await fetchFromEndpoint(endpoint, query);
-      const points = (payload.elements ?? [])
-        .map(element => normalizeElement(element, fetchedAt))
-        .filter((point): point is WaterPoint => point !== null);
-      return { points, fetchedAt, source: { ...SOURCE, mode: "live" as const } };
-    } catch (error) {
-      errors.push(error instanceof Error ? error.message : "erro desconhecido");
-    }
+  const results = await Promise.allSettled(OVERPASS_ENDPOINTS.map(endpoint => fetchFromEndpoint(endpoint, query)));
+  const successful = results.find(result => result.status === "fulfilled");
+  if (successful?.status === "fulfilled") {
+    const points = (successful.value.elements ?? [])
+      .map(element => normalizeElement(element, fetchedAt))
+      .filter((point): point is WaterPoint => point !== null);
+    return { points, fetchedAt, source: { ...SOURCE, mode: "live" as const } };
   }
 
+  const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map(result => result.reason instanceof Error ? result.reason.message : "erro desconhecido");
   console.warn(`[AquaPonto] Overpass indisponível; a usar snapshot OSM: ${errors.join(" | ")}`);
   return {
     points: OSM_CACHE_POINTS,
@@ -125,6 +125,20 @@ async function fetchOverpass(): Promise<PointsResponse> {
       note: `${SOURCE.note} A consulta ao vivo está temporariamente indisponível; a interface está a usar um snapshot público datado de 17/11/2026.`,
     },
   };
+}
+
+async function fetchOverpass(): Promise<PointsResponse> {
+  const now = Date.now();
+  if (cachedResponse && cachedResponse.expiresAt > now) return cachedResponse.value;
+  if (!inFlightResponse) {
+    inFlightResponse = fetchOverpassUncached().then(value => {
+      cachedResponse = { value, expiresAt: Date.now() + RESPONSE_CACHE_TTL_MS };
+      return value;
+    }).finally(() => {
+      inFlightResponse = null;
+    });
+  }
+  return inFlightResponse;
 }
 
 function matchesFilters(point: WaterPoint, filters: PointFilters) {

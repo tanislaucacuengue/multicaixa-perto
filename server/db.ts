@@ -102,16 +102,13 @@ export async function createIncident(input: { point: PublicWaterPoint; category:
   if (!db) throw new Error("Database is not available");
   const point = await ensureWaterPoint(input.point);
   const code = incidentCode();
-  const inserted = await db.insert(incidents).values({
-    code,
-    pointId: point.id,
-    category: input.category,
-    description: input.description,
-    contactOptional: input.contactOptional ?? null,
-    state: "PENDENTE_DE_VERIFICACAO",
+  const id = await db.transaction(async tx => {
+    const inserted = await tx.insert(incidents).values({ code, pointId: point.id, category: input.category, description: input.description, contactOptional: input.contactOptional ?? null, state: "PENDENTE_DE_VERIFICACAO" });
+    const incidentId = Number(inserted[0].insertId);
+    await tx.insert(stateHistory).values({ entityType: "incident", entityId: incidentId, previousState: null, newState: "PENDENTE_DE_VERIFICACAO", observation: "Ocorrência submetida pela área comunitária." });
+    await tx.insert(auditLogs).values({ actorUserId: null, action: "CREATE_INCIDENT", entity: "incident", entityId: incidentId, details: JSON.stringify({ source: "community", pointId: point.id, category: input.category }) });
+    return incidentId;
   });
-  const id = Number(inserted[0].insertId);
-  await db.insert(stateHistory).values({ entityType: "incident", entityId: id, previousState: null, newState: "PENDENTE_DE_VERIFICACAO", observation: "Ocorrência submetida pela área comunitária." });
   const result = await db.select().from(incidents).where(eq(incidents.id, id)).limit(1);
   return result[0];
 }
@@ -134,10 +131,15 @@ export async function updateIncidentState(id: number, nextState: Incident["state
   if (!db) throw new Error("Database is not available");
   const current = await db.select().from(incidents).where(eq(incidents.id, id)).limit(1);
   if (!current[0]) throw new Error("Ocorrência não encontrada");
+  if (assignedTo !== undefined && assignedTo !== null) {
+    const assignee = await db.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, assignedTo)).limit(1);
+    if (!assignee[0] || (assignee[0].role !== "admin" && assignee[0].role !== "technician")) throw new Error("O responsável indicado não é um técnico autorizado");
+  }
+  const nextAssignee = assignedTo === undefined ? current[0].assignedTo : assignedTo;
   await db.transaction(async tx => {
-    await tx.update(incidents).set({ state: nextState, verifiedBy: userId, verifiedAt: new Date(), resolutionNote: observation || null, assignedTo: assignedTo ?? current[0].assignedTo }).where(eq(incidents.id, id));
+    await tx.update(incidents).set({ state: nextState, verifiedBy: userId, verifiedAt: new Date(), resolutionNote: observation || null, assignedTo: nextAssignee }).where(eq(incidents.id, id));
     await tx.insert(stateHistory).values({ entityType: "incident", entityId: id, previousState: current[0].state, newState: nextState, observation, changedBy: userId });
-    await tx.insert(auditLogs).values({ actorUserId: userId, action: "UPDATE_STATE", entity: "incident", entityId: id, details: JSON.stringify({ from: current[0].state, to: nextState, observation }) });
+    await tx.insert(auditLogs).values({ actorUserId: userId, action: "UPDATE_STATE", entity: "incident", entityId: id, details: JSON.stringify({ from: current[0].state, to: nextState, observation, assignedTo: nextAssignee }) });
   });
   return getIncidentById(id);
 }
@@ -155,16 +157,22 @@ export async function createMaintenance(input: { pointId: number; incidentId?: n
   const point = await db.select({ id: waterPoints.id }).from(waterPoints).where(eq(waterPoints.id, input.pointId)).limit(1);
   if (!point[0]) throw new Error("O ponto da intervenção não existe na base de dados");
   if (input.incidentId) {
-    const incident = await db.select({ id: incidents.id }).from(incidents).where(eq(incidents.id, input.incidentId)).limit(1);
+    const incident = await db.select({ id: incidents.id, pointId: incidents.pointId }).from(incidents).where(eq(incidents.id, input.incidentId)).limit(1);
     if (!incident[0]) throw new Error("A ocorrência associada não existe");
+    if (incident[0].pointId !== input.pointId) throw new Error("A ocorrência associada pertence a outro ponto");
   }
   if (input.technicianId) {
     const technician = await db.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, input.technicianId)).limit(1);
     if (!technician[0] || (technician[0].role !== "admin" && technician[0].role !== "technician")) throw new Error("O responsável indicado não é um técnico autorizado");
   }
-  const inserted = await db.insert(maintenances).values({ ...input, state: input.technicianId ? "ATRIBUIDA" : "PLANEADA", plannedDate: input.plannedDate ? new Date(`${input.plannedDate}T00:00:00`) : null });
-  const id = Number(inserted[0].insertId);
-  await db.insert(stateHistory).values({ entityType: "maintenance", entityId: id, previousState: null, newState: input.technicianId ? "ATRIBUIDA" : "PLANEADA", observation: "Intervenção criada na área operacional." });
+  const initialState = input.technicianId ? "ATRIBUIDA" : "PLANEADA";
+  const id = await db.transaction(async tx => {
+    const inserted = await tx.insert(maintenances).values({ ...input, state: initialState, plannedDate: input.plannedDate ? new Date(`${input.plannedDate}T00:00:00`) : null });
+    const maintenanceId = Number(inserted[0].insertId);
+    await tx.insert(stateHistory).values({ entityType: "maintenance", entityId: maintenanceId, previousState: null, newState: initialState, observation: "Intervenção criada na área operacional." });
+    await tx.insert(auditLogs).values({ actorUserId: null, action: "CREATE_MAINTENANCE", entity: "maintenance", entityId: maintenanceId, details: JSON.stringify({ pointId: input.pointId, incidentId: input.incidentId ?? null, technicianId: input.technicianId ?? null }) });
+    return maintenanceId;
+  });
   return db.select().from(maintenances).where(eq(maintenances.id, id)).limit(1).then(rows => rows[0]);
 }
 
@@ -178,7 +186,7 @@ export async function updateMaintenance(id: number, userId: number, nextState: M
   }
   const now = new Date();
   const startedAt = nextState === "EM_CURSO" && !current[0].startedAt ? now : current[0].startedAt;
-  const completedAt = nextState === "CONCLUIDA" ? now : current[0].completedAt;
+  const completedAt = nextState === "CONCLUIDA" ? now : null;
   await db.transaction(async tx => {
     await tx.update(maintenances).set({ state: nextState, descriptionWork: descriptionWork?.trim() || current[0].descriptionWork, result: result?.trim() || current[0].result, startedAt, completedAt }).where(eq(maintenances.id, id));
     await tx.insert(stateHistory).values({ entityType: "maintenance", entityId: id, previousState: current[0].state, newState: nextState, observation: result?.trim() || descriptionWork?.trim() || null, changedBy: userId });

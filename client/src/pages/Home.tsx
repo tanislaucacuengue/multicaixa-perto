@@ -81,6 +81,7 @@ export default function Home() {
         <nav className="topnav" aria-label="Navegação principal">
           <a href="#explorar">Explorar pontos</a>
           <Link href="/comunicar">Comunicar problema <ArrowRight size={14} aria-hidden="true" /></Link>
+          <Link href="/acompanhar">Acompanhar ocorrência</Link>
         </nav>
       </header>
 
