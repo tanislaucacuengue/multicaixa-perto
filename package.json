@@ -12,7 +12,7 @@
     "build": "node scripts/build.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": "22.x"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
