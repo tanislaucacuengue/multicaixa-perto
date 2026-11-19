@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">AquaPonto</title>
+  <desc id="desc">Gota azul-petróleo com um ponto de mapa no centro</desc>
+  <rect width="512" height="512" rx="112" fill="#E8F5F5"/>
+  <path d="M256 72c-72 84-132 151-132 232 0 75 59 136 132 136s132-61 132-136c0-81-60-148-132-232Z" fill="#087E8B"/>
+  <circle cx="256" cy="293" r="54" fill="#E8F5F5"/>
+  <circle cx="256" cy="293" r="22" fill="#E7A23B"/>
+</svg>

@@ -19,6 +19,12 @@ async function startServer() {
     res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
   });
   registerOAuthRoutes(app);
+  app.use("/api/trpc", (req, res, next) => {
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && req.get("X-AquaPonto-Request") !== "1") {
+      return res.status(403).json({ error: "Pedido de mutação sem cabeçalho de origem da aplicação." });
+    }
+    return next();
+  });
   // tRPC API
   app.use(
     "/api/trpc",

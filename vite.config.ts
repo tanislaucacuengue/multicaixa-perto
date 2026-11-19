@@ -185,6 +185,15 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom", "wouter"],
+          ui: ["lucide-react", "@tanstack/react-query", "@trpc/client", "@trpc/react-query"],
+          map: ["leaflet"],
+        },
+      },
+    },
   },
   server: {
     host: true,
