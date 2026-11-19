@@ -7,7 +7,7 @@ const path = require('path');
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const ROOT = __dirname;
-const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data');
+const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL === '1' ? path.join('/tmp', 'aquaponto') : path.join(ROOT, 'data'));
 const DB_FILE = process.env.DATABASE_FILE || path.join(DATA_DIR, 'aquaponto.db');
 const OVERPASS_URLS = String(process.env.OVERPASS_URL || 'https://overpass-api.de/api/interpreter,https://overpass.private.coffee/api/interpreter').split(',').map((url) => url.trim()).filter(Boolean);
 const OVERPASS_MINUTES = Number(process.env.OVERPASS_MINUTES || 5);

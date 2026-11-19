@@ -46,7 +46,7 @@ A pessoa escolhe um ponto existente, categoria e descrição. A ocorrência come
 
 ## Limitações da publicação Vercel
 
-A versão usa SQLite, como solicitado. Em Vercel, o sistema de ficheiros de uma função é efémero e não deve ser tratado como armazenamento persistente de ocorrências. A consulta pública/Overpass e a interface funcionam, mas uma operação real precisa de volume persistente ou migração futura para uma base gerida. Esta limitação deve ser resolvida antes de recolher dados comunitários de produção.
+A versão usa SQLite, como solicitado. Em Vercel, a função usa `/tmp/aquaponto` para iniciar a base SQLite num diretório gravável. Esse armazenamento é temporário e local à instância: não garante a persistência de pontos importados, sessões ou ocorrências. Uma operação real precisa de uma base de dados gerida antes de recolher dados comunitários de produção.
 
 ## Segurança e dados
 
