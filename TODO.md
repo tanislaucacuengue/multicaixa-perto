@@ -1,33 +1,37 @@
-# AquaPonto — resultados de entrega
+# AquaPonto — resultados do pivot para multicaixas
 
-## Parte 1 — Interface pública em HTML, CSS e JavaScript
+## Interface pública e localização
 
-- [x] A aplicação apresenta AquaPonto, o slogan “Informação organizada. Comunidades melhor acompanhadas.”, o contexto Viana, Luanda e um aviso de que o estado é informativo e depende da última actualização registada.
-- [x] A pessoa consegue consultar uma lista de pontos com pesquisa e filtros por comunidade, tipo, estado e fonte sem exigir conta.
-- [x] A lista e o mapa usam os mesmos registos; quando o mapa ou a Internet não estão disponíveis, a lista e a localização textual continuam utilizáveis.
-- [x] Cada ponto apresenta origem, identificador, data relevante e distinção entre fonte pública, verificado em campo, relatado pela comunidade e demonstração.
-- [x] O detalhe de ponto mostra nome, localização textual, coordenadas quando existentes, estado informado, última actualização, fonte e nota de verificação.
-- [x] Existe formulário público de ocorrência ligado a um ponto e uma área de gestão preparada para utilizadores autorizados.
-- [x] `public/manus-routes.json` declara todas as rotas de página implementadas.
+- [x] A aplicação transforma a interface principal num localizador de caixas automáticos MULTICAIXA em Angola, podendo usar “Multicaixa Perto” como nome funcional; não altera o nome do repositório nem os domínios; remove o vocabulário de água da navegação principal, mas conserva dados e código antigos para recuperação.
+- [x] A página permite pesquisar por município, bairro, banco ou endereço; filtrar por banco, funcionamento e disponibilidade de numerário; pedir a localização do utilizador apenas após acção explícita e explicar a alternativa de pesquisa manual; quando autorizada, ordena por proximidade; oferece direcções e mantém lista/localização textual úteis se o mapa Leaflet falhar.
+- [x] Cada cartão/detalhe apresenta nome do ATM, banco, morada/localidade, distância apenas quando autorizada, funcionamento e numerário em campos independentes, origem, última actualização e idade do dado. Distingue “Banco confirmou”, “Relato recente — não confirmado”, “Informação antiga” e “Sem informação”; nunca afirma “tem dinheiro agora” sem confirmação oficial recente.
+- [x] A interface explica que um relato comunitário não garante disponibilidade à chegada; inclui carregamento, falha de rede, lista vazia, dados antigos, atribuição OpenStreetMap visível e acessibilidade por teclado/leitor de ecrã em português de Angola compreensível. Não apresenta dados pessoais dos relatores.
+- [x] O formulário próprio é curto, não exige nome/telefone, palavra-passe ou dados de cartão, e identifica o relato como não confirmado; se o armazenamento durável não estiver configurado em produção, submissões ficam desligadas e essa limitação é explicada, sem as anunciar como persistentes.
 
-## Parte 2 — Node.js, Express e SQLite
+## Dados, proveniência e importação
 
-- [x] Existe adapter server-side para Overpass API com `amenity=drinking_water`, `amenity=water_point` e `man_made=water_well`, normalização, deduplicação e registo da importação.
-- [x] A API devolve dados reais, identifica a origem e a data de importação, e usa último snapshot real apenas como contingência explícita; resposta vazia permanece vazia.
-- [x] O formulário exige ponto existente, categoria e descrição, cria referência única e inicia em `PENDENTE_DE_VERIFICACAO`.
-- [x] Existe limite transitório anti-abuso de cinco submissões por endereço em dez minutos.
-- [x] A gestão exige autenticação e permissões de administrador/técnico no servidor para triagem, rejeição justificada, encaminhamento, atribuição e actualização.
-- [x] Uma intervenção exige técnico, estado, datas, descrição e resultado para conclusão.
-- [x] Alterações de estado escrevem histórico e ocorrências/manutenções escrevem auditoria sem apagar registos anteriores.
-- [x] O dashboard calcula cartões a partir da base de dados e mostra zero/estado vazio quando não há registos.
-- [x] Há validação server-side, consultas parametrizadas, escaping, cookies protegidos, CSRF para mutações, limites de entrada e ausência de credenciais no repositório.
+- [x] A base conserva as tabelas/dados antigos e adopta migrações aditivas versionadas, sem apagar informação existente; cria `atms` com ID interno, fonte e identificador externo, banco, nome, morada/localidade, município/província, coordenadas, estado operacional, disponibilidade de numerário, observação da fonte, data de importação, URL e nota de atribuição; cria `atm_reports` separado com ATM, categoria, hora de submissão, expiração, validação, origem e metadados mínimos.
+- [x] Funcionamento aceita `operational`, `not_operational`, `unknown`; numerário aceita `available`, `low`, `empty`, `unknown`. Não deduz um estado do outro. Ausência é desconhecida; conflitos de fontes oficiais são mostrados como divergentes, sem substituir silenciosamente um estado oficial por um relato.
+- [x] Cada relato tem hora, categoria, estado de validação e expiração configurável; por defeito deixa de ser recente após 60 minutos. Apenas relatos independentes podem aumentar confiança segundo regra documentada; continuam relatos, nunca passam automaticamente a dados oficiais.
+- [x] OpenStreetMap só fornece localização cartográfica quando os termos/licença o permitem, com atribuição e `source`, identificador, URL e data de importação; OSM não demonstra funcionamento nem disponibilidade de notas.
+- [x] Não existe scraping/reverse-engineering do mapa BNA nem acesso a endpoints internos; não se assume API pública, licença ou permissão BNA. BPC, BAI e Banco Sol só são tratados como possíveis parceiros/fontes mediante API/documentação pública verificável ou autorização expressa de banco/BNA/EMIS. Não se pedem credenciais bancárias nem se publicam montantes exactos.
+- [x] Sem feed autorizado, o mapa BNA não é importado automaticamente; existe importação administrativa explícita CSV/GeoJSON de dados autorizados, protegida por operador, com validação de esquema, coordenadas, licença/proveniência e duplicados. Cada importação guarda contagem, início/fim, fonte e erro sanitizado; falha de fonte não elimina o último snapshot.
+- [x] Não são inventados ATMs, coordenadas, estados, APIs ou parcerias nem usados dados de demonstração como reais. Sem registos verificáveis, o ecrã mostra estado vazio claro e ligação à fonte oficial relevante.
 
-## Parte 3 — Auditoria e publicação
+## API, segurança e armazenamento
 
-- [x] `npm run check`, `npm test` e `npm run build` terminam sem erros.
-- [x] O servidor expõe `/api/health` e `/manus-routes.json` com sucesso e recusa gestão sem autenticação.
-- [x] Não existem `.env`, tokens, chaves privadas ou dados pessoais reais no código/ZIP.
-- [x] README, `.env.example`, fontes, atribuições, limitações, segurança e guia GitHub/Vercel estão completos.
-- [x] É gerado o ZIP final antes de qualquer publicação externa.
-- [x] O código é guardado no repositório canónico/GitHub sem repositório paralelo ou tokens em shell.
-- [x] A publicação Vercel é confirmada e a URL de produção é entregue apenas depois de estar disponível.
+- [x] `GET /api/health` devolve serviço, versão de esquema e modo/tipo de persistência, sem segredos.
+- [x] `GET /api/atms` suporta texto, banco, estado, caixa geográfica/raio e paginação; por omissão ordena por proximidade quando são fornecidas coordenadas; devolve estado oficial separado dos relatos recentes.
+- [x] `GET /api/atms/:id` devolve detalhe e proveniência. `POST /api/atms/:id/reports` valida estrictamente valores permitidos, CSRF ou mecanismo anti-abuso apropriado, rate limit e enumerações permitidas, e responde que o relato continua não confirmado.
+- [x] Endpoints de importação/gestão exigem operador autenticado; eventual integração BNA/banco exige autenticação de servidor, segredo fora do Git e contrato documentado, sem integração simulada. As alterações de operadores/importações são auditáveis.
+- [x] Consultas são parametrizadas e indexadas; importações são uploads manuais limitados (512 KiB/2 500 registos) sem fetch remoto de feed, pelo que não existe cliente externo ATM que exija timeout/cache; a base/tabelas anteriores permanecem disponíveis para recuperação; respostas não revelam segredos, tokens, dados pessoais desnecessários ou erros externos brutos.
+- [x] SQLite `better-sqlite3` continua a funcionar localmente e nos testes; a produção Vercel não apresenta `/tmp` como persistente. Sem armazenamento durável configurado, fica em modo de consulta, desliga submissões públicas e sinaliza a limitação. Não afirma que relatos são persistentes quando não são.
+- [x] Geolocalização do browser solicita-se só por acção do utilizador; se necessário, `Permissions-Policy` permite geolocalização apenas à origem da aplicação.
+
+## Testes, documentação e entrega
+
+- [x] Testes cobrem migração e preservação das tabelas antigas; importação, validação e deduplicação; filtros/proximidade; independência dos estados; validade/expiração e apresentação dos relatos; dados oficiais antigos; conflitos; coordenadas inválidas; erros, falhas transaccionais e controlo de acesso a gestão; escaping/XSS; rate limit/CSRF; ausência de segredos nas respostas; modo Vercel sem persistência durável e ausência de dependência de Overpass, BNA, redes sociais ou Internet para health/lista/estado vazio, também verificada em Chromium com CDNs inacessíveis. Não existe feed remota ATM cuja timeout de cliente seja aplicável.
+- [x] README, `.env.example` e documentação explicam fontes realmente ligadas e respectivas licenças/atribuições, limites de actualidade, retenção, importação autorizada, armazenamento temporário e condições para activar relatos. Não incluem segredos nem presumem autorização ainda não obtida.
+- [x] Confirmar Node.js 22 e preservar execução local. Executar `npm run check`, `npm test`, `npm run build`, `git diff --check` e verificações HTTP de health, filtros, detalhe e resposta vazia sem escrever na base de produção.
+- [ ] Só depois de todos os testes passarem, rever alterações e segredos, fazer commit no repositório original e seguir o fluxo autorizado para main/Vercel; nunca usar force push, alterar proprietário, slug, domínio ou fazer fork/cópia paralela. Após publicação autorizada e confirmada, validar `/api/health`, filtros, detalhe, resposta vazia/indisponibilidade e estado da implantação.
+- [ ] Entrega final resume alterações, fontes realmente ligadas e licenças, testes e respectivo resultado, SHA/estado de deployment se existirem, limitações de actualidade e decisões ainda dependentes de autorização BNA/EMIS/bancos ou armazenamento persistente; distingue claramente localização do ATM, funcionamento e disponibilidade de dinheiro.

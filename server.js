@@ -105,15 +105,83 @@ db.exec(`
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS atm_schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS atms (
+    id TEXT PRIMARY KEY,
+    canonical_id TEXT,
+    source_type TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_url TEXT,
+    attribution TEXT NOT NULL,
+    bank_name TEXT,
+    terminal_name TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    neighborhood TEXT NOT NULL DEFAULT '',
+    municipality TEXT NOT NULL DEFAULT '',
+    province TEXT NOT NULL DEFAULT '',
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    operational_status TEXT NOT NULL DEFAULT 'unknown' CHECK (operational_status IN ('operational','not_operational','unknown')),
+    cash_status TEXT NOT NULL DEFAULT 'unknown' CHECK (cash_status IN ('available','low','empty','unknown')),
+    observed_at TEXT,
+    imported_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(source_type, source_id)
+  );
+  CREATE INDEX IF NOT EXISTS atms_bank_idx ON atms(bank_name COLLATE NOCASE);
+  CREATE INDEX IF NOT EXISTS atms_municipality_idx ON atms(municipality COLLATE NOCASE);
+  CREATE INDEX IF NOT EXISTS atms_operational_idx ON atms(operational_status);
+  CREATE INDEX IF NOT EXISTS atms_cash_idx ON atms(cash_status);
+  CREATE INDEX IF NOT EXISTS atms_coordinates_idx ON atms(latitude, longitude);
+  CREATE TABLE IF NOT EXISTS atm_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reference TEXT NOT NULL UNIQUE,
+    atm_id TEXT NOT NULL REFERENCES atms(id),
+    category TEXT NOT NULL CHECK (category IN ('operational','cash')),
+    operational_status TEXT CHECK (operational_status IS NULL OR operational_status IN ('operational','not_operational')),
+    cash_status TEXT CHECK (cash_status IS NULL OR cash_status IN ('available','low','empty')),
+    validation_status TEXT NOT NULL DEFAULT 'pending' CHECK (validation_status IN ('pending','verified','rejected')),
+    source TEXT NOT NULL DEFAULT 'community',
+    submitted_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    reviewed_by TEXT,
+    CHECK ((category = 'operational' AND operational_status IS NOT NULL AND cash_status IS NULL) OR (category = 'cash' AND cash_status IS NOT NULL AND operational_status IS NULL))
+  );
+  CREATE INDEX IF NOT EXISTS atm_reports_recent_idx ON atm_reports(atm_id, validation_status, expires_at, submitted_at);
+  CREATE TABLE IF NOT EXISTS atm_imports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_type TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    source_url TEXT,
+    attribution TEXT NOT NULL,
+    authorization_note TEXT,
+    status TEXT NOT NULL CHECK (status IN ('success','error')),
+    imported_count INTEGER NOT NULL DEFAULT 0,
+    rejected_count INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    error TEXT
+  );
 `);
+const atmColumns = new Set(db.pragma('table_info(atms)').map((column) => column.name));
+if (!atmColumns.has('canonical_id')) db.exec('ALTER TABLE atms ADD COLUMN canonical_id TEXT');
+db.exec('CREATE INDEX IF NOT EXISTS atms_canonical_idx ON atms(canonical_id)');
+db.prepare('INSERT OR IGNORE INTO atm_schema_migrations(version, applied_at) VALUES (?, ?)').run(1, new Date().toISOString());
+db.prepare('INSERT OR IGNORE INTO atm_schema_migrations(version, applied_at) VALUES (?, ?)').run(2, new Date().toISOString());
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '32kb' }));
+app.use(express.json({ limit: '512kb' }));
 app.use(express.urlencoded({ extended: false, limit: '32kb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'geolocation=()');
+  res.setHeader('Permissions-Policy', 'geolocation=(self)');
   next();
 });
 
@@ -124,7 +192,8 @@ function idToken(bytes = 18) {
   return crypto.randomBytes(bytes).toString('hex');
 }
 function cookieOptions(maxAge) {
-  return [`Path=/`, `HttpOnly`, `SameSite=Lax`, process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === '1' ? 'Secure' : '', `Max-Age=${maxAge}`].filter(Boolean).join('; ');
+  const secure = process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === '1';
+  return [`Path=/`, `HttpOnly`, secure ? 'SameSite=None' : 'SameSite=Lax', secure ? 'Secure' : '', `Max-Age=${maxAge}`].filter(Boolean).join('; ');
 }
 function parseCookies(req) {
   const header = req.headers.cookie || '';
@@ -137,8 +206,8 @@ function ensureCsrf(req, res) {
   const cookies = parseCookies(req);
   if (!cookies.aquaponto_csrf) {
     const token = idToken(16);
-    const secure = process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === '1' ? '; Secure' : '';
-    res.setHeader('Set-Cookie', `aquaponto_csrf=${encodeURIComponent(token)}; Path=/; SameSite=Lax${secure}; Max-Age=86400`);
+    const secure = process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === '1';
+    res.setHeader('Set-Cookie', `aquaponto_csrf=${encodeURIComponent(token)}; Path=/; ${secure ? 'SameSite=None; Secure' : 'SameSite=Lax'}; Max-Age=86400`);
     return token;
   }
   return cookies.aquaponto_csrf;
@@ -169,7 +238,7 @@ function cleanText(value, max) {
   return String(value == null ? '' : value).trim().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max);
 }
 function clientIp(req) {
-  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  return String(req.ip || req.socket.remoteAddress || 'unknown');
 }
 function audit(action, entityType, entityId, actor, metadata = {}) {
   db.prepare('INSERT INTO audit_log(action, entity_type, entity_id, actor, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -285,8 +354,257 @@ function reportWithPoint(id) {
   return db.prepare(`SELECT reports.*, points.name AS point_name, points.location_text FROM reports JOIN points ON points.id = reports.point_id WHERE reports.id = ?`).get(id);
 }
 
+const FRESH_REPORT_MINUTES = Math.max(1, Math.min(1440, Number(process.env.ATM_REPORT_FRESH_MINUTES || 60)));
+const OFFICIAL_FRESH_MINUTES = Math.max(1, Math.min(10080, Number(process.env.ATM_OFFICIAL_FRESH_MINUTES || 60)));
+const ATM_REPORT_LIMIT = Math.max(1, Math.min(20, Number(process.env.ATM_REPORT_LIMIT || 5)));
+const ATM_REPORT_WINDOW_MS = Math.max(60000, Math.min(3600000, Number(process.env.ATM_REPORT_WINDOW_MINUTES || 10) * 60000));
+const atmReportAttempts = new Map();
+function temporaryProductionStorage() {
+  return process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
+}
+function requireDurableStorage(req, res, next) {
+  if (temporaryProductionStorage()) return res.status(503).json({ error: 'ARMAZENAMENTO_NAO_DURAVEL', message: 'A publicação está em modo de consulta. Relatos e alterações só serão activados quando houver armazenamento persistente configurado.' });
+  next();
+}
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const rad = (value) => value * Math.PI / 180;
+  const dLat = rad(lat2 - lat1);
+  const dLon = rad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371.0088 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (quoted && char === '"' && text[i + 1] === '"') { cell += '"'; i += 1; }
+    else if (char === '"') quoted = !quoted;
+    else if (char === ',' && !quoted) { row.push(cell); cell = ''; }
+    else if ((char === '\n' || char === '\r') && !quoted) {
+      if (char === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cell); cell = '';
+      if (row.some((value) => value.trim())) rows.push(row);
+      row = [];
+    } else cell += char;
+  }
+  if (quoted) throw new Error('CSV inválido: campo entre aspas sem fecho.');
+  row.push(cell);
+  if (row.some((value) => value.trim())) rows.push(row);
+  if (rows.length < 2) throw new Error('CSV sem cabeçalho e registos.');
+  const headers = rows.shift().map((value) => value.trim().toLowerCase());
+  if (new Set(headers).size !== headers.length || headers.some((header) => !header)) throw new Error('CSV contém cabeçalhos vazios ou repetidos.');
+  return rows.map((values) => Object.fromEntries(headers.map((header, index) => [header, values[index] ?? ''])));
+}
+function parseImportRecords(format, data) {
+  if (typeof data !== 'string' || !data.trim() || data.length > 500000) throw new Error('O ficheiro de importação está vazio ou excede 500 KB.');
+  if (format === 'csv') return parseCsv(data);
+  if (format !== 'geojson') throw new Error('Formato não suportado. Usa CSV ou GeoJSON.');
+  const payload = JSON.parse(data);
+  if (payload.type !== 'FeatureCollection' || !Array.isArray(payload.features)) throw new Error('GeoJSON inválido: espera-se uma FeatureCollection.');
+  return payload.features.map((feature) => ({ ...(feature.properties || {}), source_id: feature.id || feature.properties?.source_id || feature.properties?.osm_id || '', longitude: feature.geometry?.coordinates?.[0], latitude: feature.geometry?.coordinates?.[1] }));
+}
+function validateImportRecord(record, sourceType, sourceName, sourceUrl, attribution, importedAt) {
+  const sourceId = cleanText(record.source_id || record.external_id || record.osm_id || record.id, 160);
+  const latitude = Number(record.latitude);
+  const longitude = Number(record.longitude);
+  if (!sourceId || !Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -18.5 || latitude > -4.2 || longitude < 11.5 || longitude > 24.1) throw new Error('Identificador ou coordenadas inválidos; as coordenadas devem ficar dentro da área aproximada de Angola.');
+  const operationalStatus = sourceType === 'osm' ? 'unknown' : cleanText(record.operational_status || record.operationalStatus || 'unknown', 32);
+  const cashStatus = sourceType === 'osm' ? 'unknown' : cleanText(record.cash_status || record.cashStatus || 'unknown', 32);
+  if (!['operational', 'not_operational', 'unknown'].includes(operationalStatus)) throw new Error('Estado operacional não permitido.');
+  if (!['available', 'low', 'empty', 'unknown'].includes(cashStatus)) throw new Error('Estado de numerário não permitido.');
+  const observedAtRaw = cleanText(record.observed_at || record.observedAt, 40);
+  const observedAt = observedAtRaw ? new Date(observedAtRaw) : null;
+  if (observedAtRaw && (!observedAt || Number.isNaN(observedAt.getTime()) || observedAt.getTime() > Date.now() + 60000)) throw new Error('Data de observação inválida ou futura.');
+  const terminalName = cleanText(record.terminal_name || record.name || record.terminal || 'Caixa automático', 160);
+  const bankName = cleanText(record.bank_name || record.bank || '', 120) || null;
+  const address = cleanText(record.address || record.street || '', 240);
+  const neighborhood = cleanText(record.neighborhood || record.bairro || '', 120);
+  const municipality = cleanText(record.municipality || record.municipio || '', 120);
+  const province = cleanText(record.province || record.provincia || '', 120);
+  const externalUrl = cleanText(record.source_url || record.url || '', 500);
+  const url = externalUrl || sourceUrl || null;
+  if (url && !/^https:\/\//i.test(url)) throw new Error('URLs de proveniência têm de usar HTTPS.');
+  const id = `atm-${crypto.createHash('sha256').update(`${sourceType}\n${sourceId}`).digest('hex').slice(0, 24)}`;
+  return { id, canonical_id: cleanText(record.canonical_id || record.canonicalId, 160) || null, source_type: sourceType, source_name: sourceName, source_id: sourceId, source_url: url, attribution, bank_name: bankName, terminal_name: terminalName, address, neighborhood, municipality, province, latitude, longitude, operational_status: operationalStatus, cash_status: cashStatus, observed_at: observedAt ? observedAt.toISOString() : null, imported_at: importedAt, created_at: importedAt, updated_at: importedAt };
+}
+function recentReports(atmId) {
+  const cutoff = now();
+  return db.prepare(`SELECT category, operational_status AS operationalStatus, cash_status AS cashStatus, validation_status AS validationStatus, submitted_at AS submittedAt, expires_at AS expiresAt FROM atm_reports WHERE atm_id = ? AND validation_status IN ('pending','verified') AND expires_at > ? ORDER BY submitted_at DESC`).all(atmId, cutoff);
+}
+function atmForResponse(row, lat, lon) {
+  const sourceRows = row.canonical_id ? db.prepare('SELECT * FROM atms WHERE canonical_id = ?').all(row.canonical_id) : [row];
+  const recent = row.canonical_id
+    ? db.prepare(`SELECT r.category, r.operational_status AS operationalStatus, r.cash_status AS cashStatus, r.validation_status AS validationStatus, r.submitted_at AS submittedAt, r.expires_at AS expiresAt FROM atm_reports r JOIN atms a ON a.id = r.atm_id WHERE a.canonical_id = ? AND r.validation_status IN ('pending','verified') AND r.expires_at > ? ORDER BY r.submitted_at DESC`).all(row.canonical_id, now())
+    : recentReports(row.id);
+  const operational = recent.filter((report) => report.category === 'operational');
+  const cash = recent.filter((report) => report.category === 'cash');
+  const summarize = (reports) => {
+    if (!reports.length) return null;
+    const statuses = [...new Set(reports.map((report) => reports[0].category === 'operational' ? report.operationalStatus : report.cashStatus))];
+    return { count: reports.length, latestAt: reports[0].submittedAt, status: statuses.length === 1 ? statuses[0] : null, divergent: statuses.length > 1, validation: reports.some((report) => report.validationStatus === 'verified') ? 'some_reviewed' : 'pending' };
+  };
+  const freshSourceRows = sourceRows.filter((source) => ['official', 'licensed_partner', 'field_verified'].includes(source.source_type) && source.observed_at && Date.now() - Date.parse(source.observed_at) >= 0 && Date.now() - Date.parse(source.observed_at) <= OFFICIAL_FRESH_MINUTES * 60000);
+  const domainStatus = (field) => {
+    const meaningful = freshSourceRows.filter((source) => source[field] !== 'unknown').sort((a, b) => Date.parse(b.observed_at) - Date.parse(a.observed_at));
+    const values = [...new Set(meaningful.map((source) => source[field]))];
+    const conflict = values.length > 1;
+    const ordered = sourceRows.filter((source) => source.observed_at).sort((a, b) => Date.parse(b.observed_at) - Date.parse(a.observed_at));
+    const chosen = (conflict ? meaningful : meaningful.length ? meaningful : ordered)[0] || row;
+    const status = conflict ? 'unknown' : (meaningful.length ? chosen[field] : 'unknown');
+    return { status, lastRecordedStatus: conflict ? 'conflict' : (chosen[field] || 'unknown'), observedAt: chosen.observed_at || null, fresh: !conflict && meaningful.length > 0, conflict, sourceType: chosen.source_type, sourceName: chosen.source_name, sourceUrl: chosen.source_url, attribution: chosen.attribution, sources: meaningful.filter((source) => source[field] !== 'unknown').map((source) => ({ name: source.source_name, type: source.source_type, status: source[field], observedAt: source.observed_at })) };
+  };
+  const representative = sourceRows.slice().sort((a, b) => (Date.parse(b.updated_at || '') || 0) - (Date.parse(a.updated_at || '') || 0))[0] || row;
+  return { ...row, distanceKm: Number.isFinite(lat) && Number.isFinite(lon) ? haversineKm(lat, lon, row.latitude, row.longitude) : null,
+    official: { operational: domainStatus('operational_status'), cash: domainStatus('cash_status'), sourceType: representative.source_type, sourceName: representative.source_name, sourceUrl: representative.source_url, attribution: representative.attribution, importedAt: representative.imported_at, sources: sourceRows.map((source) => ({ name: source.source_name, type: source.source_type, url: source.source_url, observedAt: source.observed_at })) },
+    community: { operational: summarize(operational), cash: summarize(cash), freshnessMinutes: FRESH_REPORT_MINUTES } };
+}
+function publicAtmRows(query) {
+  const clauses = [];
+  const values = [];
+  const q = cleanText(query.q || query.text, 120);
+  const bank = cleanText(query.bank, 120);
+  const operational = cleanText(query.operational || query.state, 32);
+  const cash = cleanText(query.cash, 32);
+  if (q) { clauses.push('(terminal_name LIKE ? OR bank_name LIKE ? OR address LIKE ? OR neighborhood LIKE ? OR municipality LIKE ? OR province LIKE ?)'); const term = `%${q}%`; values.push(term, term, term, term, term, term); }
+  if (bank) { clauses.push('bank_name = ? COLLATE NOCASE'); values.push(bank); }
+  const sourceRows = db.prepare(`SELECT * FROM atms ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}`).all(...values);
+  const grouped = new Map();
+  for (const row of sourceRows) {
+    const key = row.canonical_id ? `canonical:${row.canonical_id}` : `id:${row.id}`;
+    const current = grouped.get(key);
+    if (!current || (Date.parse(row.updated_at || '') || 0) > (Date.parse(current.updated_at || '') || 0)) grouped.set(key, row);
+  }
+  const rows = [...grouped.values()];
+  const lat = query.lat == null ? NaN : Number(query.lat);
+  const lon = query.lon == null ? NaN : Number(query.lon);
+  const hasLocation = Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+  const boundsRaw = cleanText(query.bbox, 100);
+  let filtered = rows;
+  if (boundsRaw) {
+    const bounds = boundsRaw.split(',').map(Number);
+    if (bounds.length !== 4 || bounds.some((value) => !Number.isFinite(value)) || bounds[0] >= bounds[1] || bounds[2] >= bounds[3]) throw new Error('Caixa geográfica inválida; usa sul,norte,oeste,este.');
+    filtered = filtered.filter((row) => row.latitude >= bounds[0] && row.latitude <= bounds[1] && row.longitude >= bounds[2] && row.longitude <= bounds[3]);
+  }
+  const radius = query.radius == null ? NaN : Number(query.radius);
+  if (query.radius != null && (!Number.isFinite(radius) || radius <= 0 || radius > 1000 || !hasLocation)) throw new Error('O raio exige localização autorizada e um valor entre 0 e 1 000 km.');
+  let mapped = filtered.map((row) => atmForResponse(row, hasLocation ? lat : NaN, hasLocation ? lon : NaN));
+  if (operational) mapped = mapped.filter((row) => row.official.operational.status === operational && !row.official.operational.conflict);
+  if (cash) mapped = mapped.filter((row) => row.official.cash.status === cash && !row.official.cash.conflict);
+  if (hasLocation) mapped.sort((a, b) => a.distanceKm - b.distanceKm);
+  else mapped.sort((a, b) => a.municipality.localeCompare(b.municipality, 'pt') || a.terminal_name.localeCompare(b.terminal_name, 'pt'));
+  const withinRadius = Number.isFinite(radius) && radius > 0 && radius <= 1000 ? mapped.filter((row) => row.distanceKm !== null && row.distanceKm <= radius) : mapped;
+  const page = Math.max(1, Math.min(100000, Number.parseInt(query.page || '1', 10) || 1));
+  const limit = Math.max(1, Math.min(100, Number.parseInt(query.limit || '50', 10) || 50));
+  return { rows: withinRadius.slice((page - 1) * limit, page * limit), total: withinRadius.length, page, limit };
+}
+
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, service: 'aquaponto', database: 'sqlite', time: now(), lastImport: lastImport() });
+  const temporary = temporaryProductionStorage();
+  res.json({ ok: true, service: 'multicaixa-perto', version: '2.0.0', schemaVersion: db.prepare('SELECT MAX(version) AS version FROM atm_schema_migrations').get().version || 0, reportFreshnessMinutes: FRESH_REPORT_MINUTES, database: { engine: 'sqlite', mode: temporary ? 'temporary' : 'local', durable: !temporary, communityReportsEnabled: !temporary }, time: now(), lastImport: db.prepare('SELECT source_name, status, imported_count, finished_at FROM atm_imports ORDER BY id DESC LIMIT 1').get() || null });
+});
+app.get('/api/atms', (req, res) => {
+  const operational = cleanText(req.query.operational || req.query.state, 32);
+  const cash = cleanText(req.query.cash, 32);
+  if (operational && !['operational', 'not_operational', 'unknown'].includes(operational)) return res.status(400).json({ error: 'FILTRO_INVALIDO', message: 'Filtro de funcionamento inválido.' });
+  if (cash && !['available', 'low', 'empty', 'unknown'].includes(cash)) return res.status(400).json({ error: 'FILTRO_INVALIDO', message: 'Filtro de numerário inválido.' });
+  try {
+    const result = publicAtmRows(req.query);
+    const banks = db.prepare("SELECT DISTINCT bank_name AS bank FROM atms WHERE bank_name IS NOT NULL AND bank_name != '' ORDER BY bank_name COLLATE NOCASE").all().map((row) => row.bank);
+    const lastImport = db.prepare('SELECT source_name, status, imported_count, finished_at FROM atm_imports ORDER BY id DESC LIMIT 1').get() || null;
+    const allTotal = db.prepare('SELECT COUNT(DISTINCT COALESCE(canonical_id, id)) AS count FROM atms').get().count;
+    const schemaVersion = db.prepare('SELECT MAX(version) AS version FROM atm_schema_migrations').get().version || 0;
+    res.json({ atms: result.rows, meta: { total: result.total, allTotal, page: result.page, limit: result.limit, schemaVersion, lastImport, persistence: temporaryProductionStorage() ? 'temporary-read-only' : 'local' }, banks, sourceStatus: result.total ? 'records_available' : 'empty', emptyMessage: allTotal ? 'Não há caixas que correspondam a estes filtros.' : 'Ainda não há caixas com dados verificáveis nesta área. Consulta o localizador oficial do BNA; a localização cartográfica, quando importada, não confirma funcionamento nem numerário.' });
+  } catch (error) {
+    res.status(400).json({ error: 'FILTRO_INVALIDO', message: error.message });
+  }
+});
+app.get('/api/atms/:id', (req, res) => {
+  const atm = db.prepare('SELECT * FROM atms WHERE id = ?').get(cleanText(req.params.id, 160));
+  if (!atm) return res.status(404).json({ error: 'ATM_NAO_ENCONTRADO', message: 'Não há um registo verificável para esta caixa.' });
+  res.json({ atm: atmForResponse(atm, NaN, NaN) });
+});
+app.post('/api/atms/:id/reports', requireCsrf, requireDurableStorage, (req, res) => {
+  const atmId = cleanText(req.params.id, 160);
+  if (!db.prepare('SELECT id FROM atms WHERE id = ?').get(atmId)) return res.status(404).json({ error: 'ATM_NAO_ENCONTRADO', message: 'Não há um registo verificável para esta caixa.' });
+  const ip = clientIp(req);
+  if (atmReportAttempts.size > 5000) {
+    for (const [key, stamps] of atmReportAttempts) {
+      if (!stamps.some((stamp) => Date.now() - stamp < ATM_REPORT_WINDOW_MS)) atmReportAttempts.delete(key);
+      if (atmReportAttempts.size <= 5000) break;
+    }
+    if (atmReportAttempts.size > 5000) return res.status(429).json({ error: 'LIMITE_TEMPORARIO', message: 'O serviço está sob carga. Tenta novamente mais tarde.' });
+  }
+  const attempts = (atmReportAttempts.get(ip) || []).filter((stamp) => Date.now() - stamp < ATM_REPORT_WINDOW_MS);
+  if (attempts.length >= ATM_REPORT_LIMIT) return res.status(429).json({ error: 'LIMITE_TEMPORARIO', message: 'Limite temporário de relatos atingido. Tenta novamente mais tarde.' });
+  const category = cleanText(req.body.category, 32);
+  const operationalStatus = cleanText(req.body.operationalStatus, 32);
+  const cashStatus = cleanText(req.body.cashStatus, 32);
+  const validOperational = category === 'operational' && ['operational', 'not_operational'].includes(operationalStatus) && !cashStatus;
+  const validCash = category === 'cash' && ['available', 'low', 'empty'].includes(cashStatus) && !operationalStatus;
+  if (!validOperational && !validCash) return res.status(400).json({ error: 'RELATO_INVALIDO', message: 'Indica uma única categoria e um estado permitido. Não incluas dados bancários nem contactos.' });
+  const submittedAt = now();
+  const expiresAt = new Date(Date.now() + FRESH_REPORT_MINUTES * 60000).toISOString();
+  const reference = `MP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${idToken(3).toUpperCase()}`;
+  db.prepare('INSERT INTO atm_reports(reference, atm_id, category, operational_status, cash_status, validation_status, source, submitted_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(reference, atmId, category, validOperational ? operationalStatus : null, validCash ? cashStatus : null, 'pending', 'community', submittedAt, expiresAt);
+  attempts.push(Date.now()); atmReportAttempts.set(ip, attempts);
+  res.status(201).json({ ok: true, reference, validationStatus: 'pending', submittedAt, expiresAt, message: 'Relato recebido para revisão. Não é uma confirmação do banco e não garante disponibilidade à chegada.' });
+});
+app.get('/api/management/atm-reports', requireOperator, (req, res) => {
+  const reports = db.prepare(`SELECT r.id, r.reference, r.category, r.operational_status AS operationalStatus, r.cash_status AS cashStatus, r.validation_status AS validationStatus, r.submitted_at AS submittedAt, r.expires_at AS expiresAt, a.terminal_name AS terminalName, a.bank_name AS bankName, a.municipality FROM atm_reports r JOIN atms a ON a.id = r.atm_id ORDER BY r.submitted_at DESC LIMIT 200`).all();
+  res.json({ reports });
+});
+app.patch('/api/management/atm-reports/:id', requireCsrf, requireOperator, requireDurableStorage, (req, res) => {
+  const id = Number(req.params.id);
+  const validationStatus = cleanText(req.body.validationStatus, 20);
+  if (!Number.isInteger(id) || !['verified', 'rejected'].includes(validationStatus)) return res.status(400).json({ error: 'REVISAO_INVALIDA', message: 'A revisão tem de ser verificada ou rejeitada.' });
+  const report = db.prepare('SELECT id, validation_status, reference FROM atm_reports WHERE id = ?').get(id);
+  if (!report) return res.status(404).json({ error: 'RELATO_NAO_ENCONTRADO' });
+  if (report.validation_status !== 'pending') return res.status(409).json({ error: 'RELATO_JA_REVISTO', message: 'Este relato já foi revisto.' });
+  const reviewedAt = now();
+  db.transaction(() => {
+    db.prepare('UPDATE atm_reports SET validation_status = ?, reviewed_at = ?, reviewed_by = ? WHERE id = ?').run(validationStatus, reviewedAt, req.session.name, id);
+    audit('REVIEW_ATM_REPORT', 'atm_report', id, req.session.name, { reference: report.reference, validationStatus });
+  })();
+  res.json({ ok: true, validationStatus, message: 'A revisão não altera o estado oficial do banco.' });
+});
+app.post('/api/management/atms/import', requireCsrf, requireOperator, requireDurableStorage, (req, res) => {
+  const startedAt = now();
+  const sourceType = cleanText(req.body.sourceType, 32);
+  const sourceName = cleanText(req.body.sourceName, 160);
+  const sourceUrl = cleanText(req.body.sourceUrl, 500) || null;
+  const attribution = cleanText(req.body.attribution, 300);
+  const authorizationNote = cleanText(req.body.authorizationNote, 500);
+  let imported = 0;
+  let attemptedCount = 0;
+  try {
+    if (!['osm', 'official', 'licensed_partner', 'field_verified'].includes(sourceType) || !sourceName || attribution.length < 8) throw new Error('Indica fonte permitida, nome e atribuição/licença.');
+    if (sourceUrl && !/^https:\/\//i.test(sourceUrl)) throw new Error('O URL da fonte tem de usar HTTPS.');
+    if (sourceType !== 'osm' && authorizationNote.length < 12) throw new Error('Para dados não-OSM, descreve a autorização ou documentação pública de reutilização.');
+    const records = parseImportRecords(cleanText(req.body.format, 12), req.body.data);
+    attemptedCount = records.length;
+    if (!records.length || records.length > 2500) throw new Error('A importação deve conter entre 1 e 2 500 registos.');
+    const importedAt = now();
+    const normalised = records.map((record) => validateImportRecord(record, sourceType, sourceName, sourceUrl, attribution, importedAt));
+    if (new Set(normalised.map((row) => row.source_id)).size !== normalised.length) throw new Error('A importação contém identificadores externos duplicados.');
+    const upsert = db.prepare(`INSERT INTO atms(id, canonical_id, source_type, source_name, source_id, source_url, attribution, bank_name, terminal_name, address, neighborhood, municipality, province, latitude, longitude, operational_status, cash_status, observed_at, imported_at, created_at, updated_at) VALUES (@id, @canonical_id, @source_type, @source_name, @source_id, @source_url, @attribution, @bank_name, @terminal_name, @address, @neighborhood, @municipality, @province, @latitude, @longitude, @operational_status, @cash_status, @observed_at, @imported_at, @created_at, @updated_at) ON CONFLICT(source_type, source_id) DO UPDATE SET canonical_id=COALESCE(excluded.canonical_id, atms.canonical_id), source_name=excluded.source_name, source_url=excluded.source_url, attribution=excluded.attribution, bank_name=excluded.bank_name, terminal_name=excluded.terminal_name, address=excluded.address, neighborhood=excluded.neighborhood, municipality=excluded.municipality, province=excluded.province, latitude=excluded.latitude, longitude=excluded.longitude, operational_status=excluded.operational_status, cash_status=excluded.cash_status, observed_at=excluded.observed_at, imported_at=excluded.imported_at, updated_at=excluded.updated_at`);
+    const finishedAt = now();
+    imported = normalised.length;
+    db.transaction(() => {
+      for (const row of normalised) upsert.run(row);
+      db.prepare('INSERT INTO atm_imports(source_type, source_name, source_url, attribution, authorization_note, status, imported_count, rejected_count, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(sourceType, sourceName, sourceUrl, attribution, authorizationNote || null, 'success', imported, 0, startedAt, finishedAt);
+      audit('IMPORT_ATMS', 'atm_import', sourceName, req.session.name, { sourceType, imported, format: req.body.format });
+    })();
+    res.status(201).json({ ok: true, imported, rejected: 0, importedAt: finishedAt, message: 'Importação validada. Dados cartográficos não confirmam funcionamento nem numerário.' });
+  } catch (error) {
+    const finishedAt = now();
+    const storageFailure = typeof error.code === 'string' && error.code.startsWith('SQLITE_');
+    const message = storageFailure ? 'Falha ao gravar e auditar a importação; o lote foi revertido.' : cleanText(error.message, 300);
+    db.prepare('INSERT INTO atm_imports(source_type, source_name, source_url, attribution, authorization_note, status, imported_count, rejected_count, started_at, finished_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(sourceType || 'unknown', sourceName || 'Fonte não indicada', sourceUrl, attribution || 'Sem atribuição', authorizationNote || null, 'error', 0, attemptedCount, startedAt, finishedAt, message);
+    res.status(storageFailure ? 500 : 400).json({ error: storageFailure ? 'IMPORTACAO_FALHOU' : 'IMPORTACAO_INVALIDA', message, imported: 0, rejected: attemptedCount });
+  }
 });
 app.get('/api/session', (req, res) => {
   const csrfToken = ensureCsrf(req, res);
@@ -326,7 +644,9 @@ app.get('/api/points', async (req, res) => {
   const lastPublicRefresh = publicRefreshes.get(ip) || 0;
   const refresh = requestedRefresh && (Date.now() - lastPublicRefresh >= OVERPASS_MINUTES * 60 * 1000 || !lastPublicRefresh);
   if (refresh) publicRefreshes.set(ip, Date.now());
-  const source = await maybeImport(refresh);
+  const source = temporaryProductionStorage()
+    ? { mode: 'legacy-read-only', count: db.prepare("SELECT COUNT(*) AS count FROM points WHERE source_type = 'public_source'").get().count, importedAt: db.prepare("SELECT MAX(imported_at) AS importedAt FROM points WHERE source_type = 'public_source'").get().importedAt, error: 'A consulta automática desta rota legada está desligada em produção.' }
+    : await maybeImport(refresh);
   const rows = pointRows();
   res.json({ points: rows, source: { name: 'OpenStreetMap / Overpass API', mode: source.mode, count: source.count, importedAt: source.importedAt, rateLimited: requestedRefresh && !refresh, message: requestedRefresh && !refresh ? 'Atualização limitada para proteger a fonte pública; a mostrar o último snapshot disponível.' : (source.error || 'Dados carregados da fonte pública.') }, limitations: ['Um registo cartográfico não confirma operação, acesso ou potabilidade.', 'A área de trabalho é uma aproximação geográfica de Viana e pode não coincidir com uma fronteira administrativa oficial.'] });
 });
@@ -336,11 +656,13 @@ app.get('/api/points/:id', async (req, res) => {
   res.json({ point });
 });
 app.post('/api/import', requireCsrf, requireOperator, async (req, res) => {
+  if (temporaryProductionStorage()) return res.status(503).json({ error: 'ARMAZENAMENTO_NAO_DURAVEL', message: 'A publicação está em modo de consulta; as importações ficam desligadas sem armazenamento persistente.' });
   const result = await importOverpass();
   audit('IMPORT_POINTS', 'import', result.importedAt || now(), req.session.name, result);
   res.json(result);
 });
 app.post('/api/reports', requireCsrf, (req, res) => {
+  if (temporaryProductionStorage()) return res.status(503).json({ error: 'ARMAZENAMENTO_NAO_DURAVEL', message: 'A publicação está em modo de consulta; as ocorrências comunitárias estão temporariamente desligadas.' });
   const ip = clientIp(req);
   const current = (reportAttempts.get(ip) || []).filter((stamp) => Date.now() - stamp < REPORT_WINDOW_MS);
   if (current.length >= REPORT_LIMIT) return res.status(429).json({ error: 'LIMITE_TEMPORARIO', message: 'Limite temporário atingido. Tenta novamente dentro de alguns minutos.' });
@@ -371,11 +693,17 @@ app.get('/api/management/summary', requireOperator, (req, res) => {
   const last = lastImport();
   res.json({ totalPoints, totalReports, statuses, lastImport: last });
 });
+app.get('/api/management/atms/summary', requireOperator, (req, res) => {
+  const totalAtms = db.prepare('SELECT COUNT(DISTINCT COALESCE(canonical_id, id)) AS count FROM atms').get().count;
+  const pendingReports = db.prepare("SELECT COUNT(*) AS count FROM atm_reports WHERE validation_status = 'pending'").get().count;
+  const lastImport = db.prepare('SELECT source_name AS sourceName, status, imported_count AS importedCount, finished_at AS finishedAt FROM atm_imports ORDER BY id DESC LIMIT 1').get() || null;
+  res.json({ totalAtms, pendingReports, lastImport });
+});
 app.get('/api/management/reports', requireOperator, (req, res) => {
   const reports = db.prepare(`SELECT reports.*, points.name AS point_name, points.location_text FROM reports JOIN points ON points.id = reports.point_id ORDER BY reports.created_at DESC`).all();
   res.json({ reports });
 });
-app.patch('/api/management/reports/:id', requireCsrf, requireOperator, (req, res) => {
+app.patch('/api/management/reports/:id', requireCsrf, requireOperator, requireDurableStorage, (req, res) => {
   const report = reportWithPoint(Number(req.params.id));
   if (!report) return res.status(404).json({ error: 'OCORRENCIA_NAO_ENCONTRADA' });
   const status = cleanText(req.body.status, 60);
@@ -392,7 +720,7 @@ app.patch('/api/management/reports/:id', requireCsrf, requireOperator, (req, res
   })();
   res.json({ ok: true, status });
 });
-app.post('/api/management/interventions', requireCsrf, requireOperator, (req, res) => {
+app.post('/api/management/interventions', requireCsrf, requireOperator, requireDurableStorage, (req, res) => {
   const reportId = Number(req.body.reportId);
   const technician = cleanText(req.body.technician, 160);
   const status = cleanText(req.body.status, 60);
@@ -424,4 +752,4 @@ if (require.main === module) {
   app.listen(PORT, '0.0.0.0', () => console.log(`AquaPonto a escutar na porta ${PORT}`));
 }
 
-module.exports = { app, db, importOverpass, overpassQuery, DB_FILE };
+module.exports = { app, db, importOverpass, overpassQuery, DB_FILE, temporaryProductionStorage };

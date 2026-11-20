@@ -1,109 +1,63 @@
-# AquaPonto — plano de refatoração e entrega
+# AquaPonto — plano do pivot para multicaixas
 
-## Objetivo
+## Objetivo e limites
 
-Reconstruir o AquaPonto como uma aplicação web simples, profissional e demonstrável para Viana, Luanda, mantendo a finalidade descrita nos documentos fornecidos: organizar informação pública sobre pontos de água, tornar a proveniência explícita e acompanhar ocorrências comunitárias sem afirmar que um ponto está operacional ou que a água é potável sem verificação.
+Transformar o AquaPonto existente num serviço de consulta de caixas automáticos MULTICAIXA em Angola, reutilizando o frontend, Express, SQLite local, mapa, sessões/CSRF, gestão, auditoria e testes já presentes. O nome do repositório, o domínio e a configuração Vercel permanecem intactos. A marca funcional proposta na interface é “Multicaixa Perto”.
 
-## Abordagem de implementação
+A aplicação distingue sempre localização cartográfica, estado operacional do terminal (`operational`, `not_operational`, `unknown`) e disponibilidade de numerário (`available`, `low`, `empty`, `unknown`). OpenStreetMap pode fornecer localização com atribuição, não operação nem dinheiro. A fonte oficial do BNA é ligação de referência e orientação de importação, não uma fonte para scraping. BPC, BAI, Banco Sol, BNA e EMIS são parceiros/fontes apenas mediante documentação pública verificável ou autorização. Sem registos cuja utilização e proveniência sejam verificáveis, o mapa e a lista mostram vazio e explicam como consultar a fonte oficial; não há dados de demonstração apresentados como reais.
 
-A aplicação será um monólito simples e fácil de executar: frontend estático em `public/` com HTML sem framework, CSS responsivo e JavaScript modular no browser; backend em `server.js` com Node.js e Express; persistência local em SQLite através de `better-sqlite3`. O backend será a única camada autorizada a consultar a Overpass API, normalizar os registos e expor uma API limitada ao frontend. O mapa usa Leaflet e tiles OpenStreetMap com atribuição visível.
+Não apagar nem sobrescrever as tabelas `points`, `reports`, `report_history`, `interventions`, `imports`, `sessions` ou `audit_log`. Adicionar migrações SQLite aditivas e tabelas `atms`, `atm_reports`, controlo de esquema/importações e índices. O código, dados antigos e o histórico Git devem permitir reverter sem perda. Relatos sociais não são recolhidos automaticamente nem publicados como estado; o formulário próprio não exige nome, telefone, palavra-passe, cartão ou localização exacta do relator.
 
-Os pontos serão carregados em tempo real quando a consulta pública for feita, com cache do último resultado real no SQLite. Se Overpass estiver indisponível, a API devolve explicitamente o último snapshot importado e indica o modo de contingência; se nunca houver importação, devolve estado vazio em vez de inventar dados. A caixa de trabalho de Viana será configurável por ambiente e, na ausência de resolução administrativa, usa um bounding box documentado como aproximação de trabalho.
+## Abordagem técnica
 
-As ocorrências e a gestão são demonstráveis localmente com sessão simples baseada em cookie assinado e contas administrativas configuradas por ambiente. A publicação Vercel mantém a mesma estrutura Express, mas SQLite em runtime serverless deve ser tratado como armazenamento efémero: a página pública e a importação Overpass funcionam, enquanto a persistência de ocorrências requer um volume persistente ou adaptação posterior para uma base externa. Esta limitação será documentada, não escondida.
+Manter o monólito já presente: HTML/CSS/JS sem framework em `public/`, API Express e SQLite `better-sqlite3` local em `server.js`, Leaflet e OpenStreetMap. Preservar endpoints de água antigos como legado compatível, não usados pela navegação pública nova; a nova API expõe health, procura/lista de ATM, detalhe/proveniência, relato comunitário e importação administrativa autenticada.
 
-## Partes
+A fonte cartográfica importável será CSV/GeoJSON fornecido por operador e comprovadamente autorizado, ou dados OpenStreetMap dentro dos termos ODbL e com atribuição. Registar, por ATM, fonte, identificador externo, URL, licença/nota de atribuição e data de importação; validar coordenadas em Angola, campos, unicidade, esquema e duplicados antes de uma transação. Rejeições ou falha de fonte não apagam nem substituem o último snapshot. Não criar importação BNA, scraper ou feed bancário simulado.
 
-### Parte 1 — interface
+`GET /api/atms` suporta texto, banco, estado operacional, numerário, caixa geográfica, raio/proximidade e paginação; usa parâmetros SQL preparados e devolve estado oficial separado da síntese dos relatos. `GET /api/atms/:id` expõe detalhe e proveniência. `POST /api/atms/:id/reports` valida estritamente categorias/estados permitidos, CSRF, limites de entrada e abuso, e mantém o relato como `pending` até revisão humana. A actualidade é configurável, por defeito 60 minutos. Relatos expiram e não alteram estado oficial; divergência entre fontes oficiais é apresentada como divergente e ausência como desconhecida.
 
-- Página pública com identidade AquaPonto, slogan, contexto Viana e aviso de estado informativo.
-- Lista de pontos com pesquisa e filtros por comunidade, tipo, estado e fonte.
-- Mapa sincronizado com a lista, com navegação sem mapa quando Leaflet ou rede falhar.
-- Cartão de detalhe/proveniência por ponto.
-- Formulário de ocorrência e ecrã de gestão preparado para a API.
-- Design responsivo com linguagem visual “cartografia cívica”: azul profundo, turquesa de água, areia quente e superfícies claras; hierarquia editorial, cartões com bordas suaves, marcadores de estado e ícones Font Awesome via CDN.
+A Vercel usa sistema de ficheiros temporário. SQLite permanece activo em modo local e nos testes. Em produção, `/api/health` identifica versão de esquema, tipo/modo de persistência e eventual limitação, sem segredos. Sem base durável configurada, a aplicação fica em modo de consulta e não aceita relatos como se fossem persistentes; a UI explica essa limitação. Nenhum segredo ou valor fictício é adicionado a `.env`, Vercel ou ao frontend. A opção de armazenamento compatível em produção fica documentada e requer variáveis secretas configuradas por mecanismo seguro, antes de habilitar submissões.
 
-### Parte 2 — backend e auditoria
+## Estrutura existente e responsabilidades
 
-- API Express com `/api/health`, `/api/points`, `/api/points/:id`, `/api/reports`, `/api/session`, `/api/management/*` e `/api/import`.
-- SQLite inicializado com tabelas de pontos, importações, ocorrências, histórico de estados e auditoria.
-- Adaptador Overpass server-side com tags `amenity=drinking_water`, `amenity=water_point` e `man_made=water_well`.
-- Normalização, deduplicação, limite de frequência e cache de dados reais.
-- Validação server-side, consultas parametrizadas, escaping no frontend, CSRF para mutações, limite de cinco ocorrências por IP em dez minutos e autenticação de gestão.
-- Testes automatizados para rotas, fonte/proveniência, estados, validação e acesso protegido.
-
-### Parte 3 — auditoria, ZIP e publicação
-
-- Executar check, testes, build, health check, verificação de rotas e inspeção de segredos.
-- Corrigir problemas encontrados na auditoria final.
-- Gerar ZIP do código final antes de qualquer publicação externa.
-- Ligar o repositório canónico ao GitHub através do fluxo da plataforma, sem criar repositório paralelo ou colocar tokens na shell.
-- Publicar na Vercel apenas depois de o checkpoint GitHub estar confirmado e entregar a URL real de produção quando confirmada.
-
-## Estrutura do projeto
-
-```text
-public/
-  index.html       interface pública
-  app.js           estado, fetch da API, filtros, mapa e formulários
-  styles.css       sistema visual responsivo
-server.js          Express, SQLite, Overpass e autorização
-scripts/test.js    testes de integração leves sem dados fictícios
-public/manus-routes.json
-.env.example
-Dockerfile
-package.json
-README.md
-docs/fontes-e-dados.md
-docs/seguranca-e-limitacoes.md
-docs/github-vercel.md
-```
+- `public/index.html`: identidade “Multicaixa Perto”, pesquisa, filtros, lista/mapa, detalhes, estados de confiança, acesso explícito à geolocalização e formulário curto de relato.
+- `public/styles.css`: adapta o sistema visual responsivo existente, foco visível, estados legíveis, movimentos reduzidos e aviso de limitação.
+- `public/app.js`: estado da interface, filtros e ordenação, Leaflet opcional, permissão de localização apenas após clique, pedidos API e interacções acessíveis.
+- `public/manus-routes.json`: manifesto da rota pública `/`, sem inventar páginas nem APIs como rotas de página.
+- `server.js`: Express existente, sessões/CSRF/autenticação/auditoria, migrações aditivas SQLite, novas consultas/importação/relatos; mantém os endpoints de água em compatibilidade de legado.
+- `scripts/test.js`, novos testes focados e `scripts/test-vercel-storage.js`: cobrem API, importação, proveniência, filtros, relatórios, estados, acesso, segurança e modo de armazenamento sem escrever na base de produção.
+- `scripts/build.js`, `package.json`, `vercel.json`, `Dockerfile`: alinham os verificadores com o novo domínio e preservam runtime/configuração de deploy existentes.
+- `docs/fontes-e-dados.md`, `docs/seguranca-e-limitacoes.md`, `docs/github-vercel.md`, `README.md`, `.env.example`: documentam fontes/termos, importação autorizada, retenção, limitações temporárias e operação.
 
 ## Design
 
 ### Movimentos considerados
 
-- **Cartografia cívica editorial** — 0.06: dados como instrumento de decisão, com camadas e contexto.
-- **Serviço público digital caloroso** — 0.08: linguagem acessível, confiança e foco comunitário.
-- **Painel técnico minimalista** — 0.07: densidade operacional e neutralidade.
+- **Cartografia cívica editorial** — 0,06: camadas territoriais e proveniência visível.
+- **Serviço financeiro público de proximidade** — 0,08: clareza, acessibilidade e acção imediata.
+- **Painel técnico minimalista** — 0,07: estados e dados com baixo ruído.
 
-**Escolha:** cartografia cívica editorial.
+**Escolha:** cartografia cívica editorial com linguagem de serviço de proximidade.
 
 ### Princípios
 
-1. **Confiança antes do impacto:** cada número mostra origem, data e limite de interpretação.
-2. **Território como interface:** Viana aparece como contexto permanente, não apenas como filtro.
-3. **Ação em poucos passos:** pesquisar, abrir um ponto e comunicar uma ocorrência sem fricção.
-4. **Estado sem ambiguidade:** `NÃO VERIFICADO`, `OPERACIONAL`, `MANUTENÇÃO` e `FORA DE SERVIÇO` são estados distintos da existência cartográfica.
+1. Localização não é promessa de operação nem de numerário.
+2. Fonte, hora e idade acompanham cada estado.
+3. A lista e a pesquisa funcionam mesmo sem mapa, tiles ou geolocalização.
+4. Privacidade por defeito; localização do dispositivo só após acção explícita.
 
-### Filosofia de cor
+### Filosofia de cor e layout
 
-Azul petróleo ancora a confiança e a leitura de dados; turquesa assinala água e ações possíveis; amarelo areia traz a geografia de Luanda sem transformar a interface num tema decorativo; vermelho coral fica reservado a atenção e falhas. O contraste mantém a aplicação legível em telemóveis e em ambientes de baixa luminosidade.
+Conservar a paleta escura e clara e a organização editorial do projecto, substituindo a turquesa associada à água por azul-cobalto como cor funcional própria, com âmbar para “desconhecido/atenção”, verde apenas para confirmação recente e coral para erro. Não usar logótipos de bancos/MULTICAIXA sem licença. Manter uma composição assimétrica com pesquisa e filtros num painel compacto, lista legível e mapa secundário; em ecrãs pequenos a lista precede o mapa. Cartões separados visualmente para funcionamento e numerário evitam confusão semântica.
 
-### Paradigma de layout
+### Elementos, tipografia e voz
 
-Uma coluna editorial assimétrica: cabeçalho e hero com narrativa curta, faixa de métricas, filtros em painel lateral quando há espaço e lista/mapa em duas superfícies relacionadas. No mobile, a lista continua primeiro e o mapa é complementar, para que a consulta funcione mesmo com conexão instável.
+Preservar cartões de proveniência e linhas cartográficas discretas; marcadores identificam terminais, nunca estado de numerário. Manrope/Inter e a hierarquia actual mantêm consistência. Interacções curtas, foco visível, HTML semântico, texto claro, `aria-live` apenas para resultados e respeito de `prefers-reduced-motion`. Voz directa, prudente e angolana compreensível; exemplos: “Encontra uma caixa perto de ti.” e “Localização confirmada não significa numerário disponível.”
 
-### Elementos de assinatura
+### Essência e marca
 
-- Linha topográfica subtil no hero.
-- Etiquetas de proveniência e estado com forma de “carimbo” técnico.
-- Ícone de gota/onda combinado com marcadores Font Awesome.
+“Multicaixa Perto” ajuda pessoas em Angola a localizar caixas e a interpretar sinais recentes sem confundir mapas, relatos e confirmação oficial. Personalidade: clara, prudente, útil. Marca tipográfica simples com motivo de localização/caixa original, sem imitar marcas financeiras. Cor assinável: azul-cobalto, distinta dos estados.
 
-### Interação e animação
+## Regras de entrega
 
-As transições são curtas, de 160–220ms, com entrada suave dos cartões e destaque de foco visível. O mapa não é a única forma de interação: clicar num item da lista centra o marcador, mas o detalhe textual permanece completo sem mapa. Respeitar `prefers-reduced-motion`.
-
-### Tipografia e voz
-
-Usar `Manrope` para títulos e `Inter` para corpo através de Google Fonts com fallback de sistema. A voz é direta, honesta e orientada a serviço. Exemplos: “Encontra um ponto perto de ti.” e “Um ponto no mapa é um registo — não é uma promessa de potabilidade.”
-
-### Essência da marca
-
-AquaPonto é uma camada de informação comunitária para decidir melhor onde procurar, verificar e intervir. Personalidade: atento, claro, mobilizador.
-
-## Workflow de desenvolvimento
-
-1. Implementar e validar a Parte 1 com dados mockados apenas no estado visual local, nunca expostos como dados reais na API.
-2. Implementar a Parte 2 substituindo o estado visual por contratos reais, SQLite e Overpass.
-3. Rodar a auditoria completa, corrigir, gerar ZIP e só então publicar.
+Trabalhar no `main` do repositório canónico `tanislaucacuengue/aquaponto`, sem mudar owner, slug, domínio, ligar outra origem ou criar deploy/cópia. Inspeccionar novamente o diff e segredos antes do commit; correr `npm run check`, `npm test`, `npm run build` e verificações HTTP sem usar ou alterar dados de produção. Antes de publicar, confirmar o domínio Vercel existente e o modo/configuração de produção. Se autorização de fonte ou armazenamento durável não estiver disponível, só entregar/publicar o protótipo em modo de consulta, com submissões públicas desligadas e a limitação claramente explicada; nunca simular feeds nem afirmar que a aplicação foi publicada sem confirmação do deployment.

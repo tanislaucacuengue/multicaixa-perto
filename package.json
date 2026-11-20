@@ -1,8 +1,8 @@
 {
   "name": "aquaponto",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Informação comunitária sobre pontos de água em Viana, Luanda.",
+  "description": "Localizador comunitário de caixas automáticos MULTICAIXA em Angola.",
   "type": "commonjs",
   "scripts": {
     "dev": "node --watch server.js",

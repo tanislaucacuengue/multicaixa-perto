@@ -1,28 +1,22 @@
-# AquaPonto
+# AquaPonto — Multicaixa Perto
 
-**Informação organizada. Comunidades melhor acompanhadas.**
+O repositório AquaPonto foi adaptado para servir de base a um localizador comunitário de caixas automáticos MULTICAIXA em Angola. **O nome do repositório e o domínio existentes não foram mudados.** A interface usa “Multicaixa Perto” como nome funcional.
 
-AquaPonto é uma aplicação web para organizar informação pública sobre pontos de água em Viana, Luanda, e receber sinais comunitários que possam orientar verificação e intervenção. O produto separa claramente o registo cartográfico do estado operacional: um ponto vindo do mapa não é uma confirmação de que está aberto, acessível ou que a água é potável.
+A aplicação separa três coisas: a localização cartográfica do terminal, o funcionamento e a disponibilidade de numerário. Um ponto no mapa não confirma as duas últimas. Não há um feed bancário, feed do BNA nem dados de demonstração instalados nesta versão. Se a base estiver vazia, a lista diz isso e aponta para [Pontos de Acesso do BNA](https://pontosdeacesso.bna.ao/), sem inventar caixas ou estados.
 
-## Stack simples
+## Stack e execução
 
-- Frontend: HTML, CSS e JavaScript sem React.
-- Backend: Node.js + Express.
-- Dados: SQLite local com `better-sqlite3`.
-- Fonte pública: OpenStreetMap através da Overpass API.
-- Mapa: Leaflet + tiles OpenStreetMap, com atribuição.
-
-## Execução local
+A interface é HTML, CSS e JavaScript sem framework. O backend é Node.js 22, Express e SQLite (`better-sqlite3`); Leaflet apresenta o mapa e OpenStreetMap fornece tiles cartográficos com atribuição. As tabelas anteriores de água, ocorrências, gestão e auditoria mantêm-se no código e na base para permitir recuperação, mas deixaram de alimentar a navegação pública nova.
 
 ```bash
-npm install
+npm ci
 cp .env.example .env
-npm run dev
+npm start
 ```
 
-Abrir `http://localhost:3000`. O endpoint de saúde é `http://localhost:3000/api/health`.
+Abre `http://localhost:3000`. Para aceder à área de gestão local, define `AUTH_EMAIL` e `AUTH_PASSWORD` no ambiente de execução; não existe password predefinida. A base local é criada em `data/aquaponto.db`.
 
-Para validação:
+Validação local:
 
 ```bash
 npm run check
@@ -30,28 +24,32 @@ npm test
 npm run build
 ```
 
-A base SQLite é criada automaticamente em `data/aquaponto.db`. A pasta `data/` e os ficheiros `.env` estão excluídos do Git. Para testar a área de gestão, define `AUTH_EMAIL` e `AUTH_PASSWORD` apenas no ambiente local; a aplicação não inclui contas ou credenciais por defeito.
+## Dados e fontes
 
-## Dados reais e honestidade da fonte
+Neste repositório não há registos MULTICAIXA autorizados a carregar como dados reais, nem integração automática com bancos ou com o BNA. Os links oficiais e possíveis fontes de referência constam de [Fontes e dados](docs/fontes-e-dados.md). O link do BNA serve para consulta manual; o mapa não é raspado e nenhum endpoint privado é usado.
 
-O servidor consulta o endpoint público da Overpass API por `POST` e procura `amenity=drinking_water`, `amenity=water_point` e `man_made=water_well` na caixa geográfica de trabalho de Viana. Cada ponto guarda tipo OSM, identificador, origem, URL, data de importação e estado `NAO_VERIFICADO`. A consulta tem cache de curta duração para evitar transformar a página pública num proxy ilimitado. Se a fonte estiver indisponível, a aplicação mostra explicitamente o último snapshot real; se não existir snapshot, mostra estado vazio.
+Um operador autenticado pode importar CSV ou GeoJSON apenas quando tem direito de reutilizar os dados. A importação exige fonte, atribuição/licença, URL HTTPS opcional e, excepto OpenStreetMap, nota de autorização/documentação. Os campos aceites incluem `source_id`, `canonical_id` opcional, nome, banco, endereço/localidade, município, província, coordenadas, estados permitidos e `observed_at`. Cada lote é validado antes de uma transacção e não elimina registos que não apareçam no lote seguinte. `osm` força funcionamento e numerário para `unknown`.
 
-A caixa `VIANA_BBOX` é uma aproximação operacional, não uma fronteira administrativa oficial. A próxima fonte institucional angolana só deve ser adicionada quando houver endpoint, licença, formato, campos e autorização verificáveis.
+O estado oficial só é tratado como actual durante 60 minutos por defeito (`ATM_OFFICIAL_FRESH_MINUTES`). Um valor anterior mantém-se visível apenas como informação antiga; o estado público passa a desconhecido. Estados em conflito para a mesma `canonical_id` são apresentados como divergentes, sem escolher um em silêncio. O prazo dos relatos comunitários também é configurável e é de 60 minutos por defeito. Os relatos aparecem separados, como não confirmados ou divergentes; a revisão humana não os transforma em confirmação oficial.
 
-Atribuição: [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Referência de contexto: [UNICEF Angola — Mapping of Water Systems and Points at the Municipal level](https://www.unicef.org/angola/).
+A classificação da fonte e a etiqueta “Banco confirmou” dependem da documentação e conteúdo que um operador autorizado declara após verificação humana. A aplicação valida os campos e guarda a proveniência, mas não confirma automaticamente a identidade do banco, o domínio do URL ou a autorização de reutilização.
 
-## Ocorrências e gestão
+Consulta as regras completas de proveniência, validade, actualidade e importação em [docs/fontes-e-dados.md](docs/fontes-e-dados.md).
 
-A pessoa escolhe um ponto existente, categoria e descrição. A ocorrência começa em `PENDENTE_DE_VERIFICACAO`, recebe uma referência única e tem limite transitório de cinco submissões por endereço em dez minutos. A gestão exige sessão configurada por ambiente, valida papéis `admin` ou `technician`, mantém histórico de estados e auditoria. Intervenções concluídas exigem descrição e resultado.
+## API nova
 
-## Limitações da publicação Vercel
+- `GET /api/health` devolve serviço, versão do esquema e modo real de armazenamento.
+- `GET /api/atms` pesquisa texto, banco, estado operacional, numerário, caixa geográfica (`bbox`), raio e páginas; com `lat` e `lon`, ordena por proximidade.
+- `GET /api/atms/:id` devolve detalhe e proveniência.
+- `POST /api/atms/:id/reports` recebe uma categoria e um estado permitido. O formulário não pede nome, telefone, cartão ou localização exacta.
+- `GET /api/management/atms/summary`, `GET /api/management/atm-reports`, `PATCH /api/management/atm-reports/:id` e `POST /api/management/atms/import` são rotas de gestão com sessão autorizada; mutações também exigem CSRF.
 
-A versão usa SQLite, como solicitado. Em Vercel, a função usa `/tmp/aquaponto` para iniciar a base SQLite num diretório gravável. Esse armazenamento é temporário e local à instância: não garante a persistência de pontos importados, sessões ou ocorrências. Uma operação real precisa de uma base de dados gerida antes de recolher dados comunitários de produção.
+## Persistência e publicação
 
-## Segurança e dados
+O SQLite local serve o desenvolvimento e os testes. Na Vercel o caminho utilizado é `/tmp`, que é temporário. Por isso o serviço identifica esse modo em `/api/health`, desliga relatos e importações de produção e não afirma que os dados ficam guardados entre instâncias. A autenticação e a sessão podem igualmente ser transitórias.
 
-Não colocar `.env`, passwords, tokens de candidatura, chaves privadas ou dados pessoais reais no repositório. O backend valida entradas, usa queries parametrizadas, limita o tamanho do JSON, aplica cookies `HttpOnly`/`SameSite=Lax`, CSRF para mutações, escaping no frontend e cabeçalhos básicos de segurança. Não recolhemos contacto por defeito e a política de privacidade deve ser definida antes de uso público continuado.
+Ainda não foi configurada nem implementada uma base de dados durável para produção. **Não basta adicionar uma variável de ambiente** para activar relatos: antes é preciso implementar e testar uma ligação real a um serviço persistente, com migração das tabelas e credenciais fora do Git. Mais pormenores em [docs/seguranca-e-limitacoes.md](docs/seguranca-e-limitacoes.md) e [docs/github-vercel.md](docs/github-vercel.md).
 
-## GitHub e Vercel
+## Compatibilidade e segurança
 
-Antes de publicar, executar `npm run check`, `npm test` e `npm run build`, verificar que não existem ficheiros sensíveis no histórico e gerar o ZIP final. A ligação ao GitHub deve ser feita pelo repositório canónico da plataforma, sem tokens em shell e sem criar cópia paralela. Depois de o repositório estar ligado, importar o projeto na Vercel, definir as variáveis de ambiente necessárias e validar `/api/health`, consulta Overpass e acesso protegido.
+As rotas, tabelas e dados antigos de água são mantidos como legado; a interface pública nova já não os apresenta. As consultas SQL usam parâmetros, os formulários têm validação e CSRF, o HTML escapa valores dinâmicos, as sessões não são públicas e a política do browser só permite pedir geolocalização à origem da aplicação. A localização do dispositivo só é pedida após acção explícita; não é anexada aos relatos nem guardada.
