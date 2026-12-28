@@ -1,12 +1,32 @@
 # AquaPonto — Multicaixa Perto
 
-O repositório AquaPonto foi adaptado para servir de base a um localizador comunitário de caixas automáticos MULTICAIXA em Angola. **O nome do repositório e o domínio existentes não foram mudados.** A interface usa “Multicaixa Perto” como nome funcional.
+Localizador comunitário de caixas automáticos **MULTICAIXA em Angola**, criado para pesquisar pontos no mapa e separar claramente localização, funcionamento e disponibilidade de numerário.
 
-A aplicação separa três coisas: a localização cartográfica do terminal, o funcionamento e a disponibilidade de numerário. Um ponto no mapa não confirma as duas últimas. Não há um feed bancário, feed do BNA nem dados de demonstração instalados nesta versão. Se a base estiver vazia, a lista diz isso e aponta para [Pontos de Acesso do BNA](https://pontosdeacesso.bna.ao/), sem inventar caixas ou estados.
+> **Estado actual:** protótipo em evolução. Esta versão não possui feed bancário, feed do BNA, dados de demonstração ou base de dados durável em produção.
 
-## Stack e execução
+**Aplicação online:** https://aquaponto.vercel.app
 
-A interface é HTML, CSS e JavaScript sem framework. O backend é Node.js 22, Express e SQLite (`better-sqlite3`); Leaflet apresenta o mapa e OpenStreetMap fornece tiles cartográficos com atribuição. As tabelas anteriores de água, ocorrências, gestão e auditoria mantêm-se no código e na base para permitir recuperação, mas deixaram de alimentar a navegação pública nova.
+## Objectivos
+
+- Apresentar pontos de acesso num mapa;
+- Permitir pesquisa por texto, banco, localização e estado;
+- Receber relatos comunitários sem pedir dados desnecessários;
+- Guardar a proveniência e a actualidade dos dados;
+- Evitar apresentar como confirmado aquilo que não foi verificado.
+
+Se a base estiver vazia, a aplicação informa o utilizador e aponta para os [Pontos de Acesso do BNA](https://pontosdeacesso.bna.ao/), sem inventar caixas ou estados.
+
+## Tecnologias
+
+- HTML, CSS e JavaScript sem framework;
+- Node.js 22 e Express;
+- SQLite com `better-sqlite3`;
+- Leaflet e OpenStreetMap;
+- Vercel para publicação.
+
+## Execução local
+
+Requisitos: **Node.js 22+** e **npm**.
 
 ```bash
 npm ci
@@ -14,9 +34,11 @@ cp .env.example .env
 npm start
 ```
 
-Abre `http://localhost:3000`. Para aceder à área de gestão local, define `AUTH_EMAIL` e `AUTH_PASSWORD` no ambiente de execução; não existe password predefinida. A base local é criada em `data/aquaponto.db`.
+Abre `http://localhost:3000`.
 
-Validação local:
+Para a área de gestão local, define `AUTH_EMAIL` e `AUTH_PASSWORD` no ambiente de execução. Não existe palavra-passe predefinida. A base local é criada em `data/aquaponto.db`.
+
+### Validação
 
 ```bash
 npm run check
@@ -24,32 +46,60 @@ npm test
 npm run build
 ```
 
-## Dados e fontes
+## Dados e proveniência
 
-Neste repositório não há registos MULTICAIXA autorizados a carregar como dados reais, nem integração automática com bancos ou com o BNA. Os links oficiais e possíveis fontes de referência constam de [Fontes e dados](docs/fontes-e-dados.md). O link do BNA serve para consulta manual; o mapa não é raspado e nenhum endpoint privado é usado.
+Não há integração automática com bancos ou com o BNA. O mapa não é raspado e nenhum endpoint privado é utilizado.
 
-Um operador autenticado pode importar CSV ou GeoJSON apenas quando tem direito de reutilizar os dados. A importação exige fonte, atribuição/licença, URL HTTPS opcional e, excepto OpenStreetMap, nota de autorização/documentação. Os campos aceites incluem `source_id`, `canonical_id` opcional, nome, banco, endereço/localidade, município, província, coordenadas, estados permitidos e `observed_at`. Cada lote é validado antes de uma transacção e não elimina registos que não apareçam no lote seguinte. `osm` força funcionamento e numerário para `unknown`.
+Um operador autenticado pode importar CSV ou GeoJSON apenas quando tem autorização para reutilizar os dados. Cada importação deve indicar fonte, atribuição/licença e, quando aplicável, documentação de autorização.
 
-O estado oficial só é tratado como actual durante 60 minutos por defeito (`ATM_OFFICIAL_FRESH_MINUTES`). Um valor anterior mantém-se visível apenas como informação antiga; o estado público passa a desconhecido. Estados em conflito para a mesma `canonical_id` são apresentados como divergentes, sem escolher um em silêncio. O prazo dos relatos comunitários também é configurável e é de 60 minutos por defeito. Os relatos aparecem separados, como não confirmados ou divergentes; a revisão humana não os transforma em confirmação oficial.
+A aplicação conserva a proveniência dos registos e distingue entre:
 
-A classificação da fonte e a etiqueta “Banco confirmou” dependem da documentação e conteúdo que um operador autorizado declara após verificação humana. A aplicação valida os campos e guarda a proveniência, mas não confirma automaticamente a identidade do banco, o domínio do URL ou a autorização de reutilização.
+- localização conhecida;
+- funcionamento oficial;
+- disponibilidade de numerário;
+- relato comunitário;
+- informação antiga ou divergente.
 
-Consulta as regras completas de proveniência, validade, actualidade e importação em [docs/fontes-e-dados.md](docs/fontes-e-dados.md).
+Por defeito, o estado oficial é considerado actual durante 60 minutos (`ATM_OFFICIAL_FRESH_MINUTES`). Depois disso, deixa de ser apresentado como confirmação actual. Relatos em conflito não são convertidos automaticamente em confirmação oficial.
 
-## API nova
+Consulta as regras completas em [docs/fontes-e-dados.md](docs/fontes-e-dados.md).
 
-- `GET /api/health` devolve serviço, versão do esquema e modo real de armazenamento.
-- `GET /api/atms` pesquisa texto, banco, estado operacional, numerário, caixa geográfica (`bbox`), raio e páginas; com `lat` e `lon`, ordena por proximidade.
-- `GET /api/atms/:id` devolve detalhe e proveniência.
-- `POST /api/atms/:id/reports` recebe uma categoria e um estado permitido. O formulário não pede nome, telefone, cartão ou localização exacta.
-- `GET /api/management/atms/summary`, `GET /api/management/atm-reports`, `PATCH /api/management/atm-reports/:id` e `POST /api/management/atms/import` são rotas de gestão com sessão autorizada; mutações também exigem CSRF.
+## API principal
 
-## Persistência e publicação
+- `GET /api/health` — estado do serviço, versão do esquema e modo de armazenamento;
+- `GET /api/atms` — pesquisa por texto, banco, estado, caixa geográfica, raio e paginação;
+- `GET /api/atms/:id` — detalhe e proveniência de um ponto;
+- `POST /api/atms/:id/reports` — envio de um relato comunitário;
+- `GET /api/management/atms/summary` — resumo de gestão;
+- `GET /api/management/atm-reports` — listagem de relatos;
+- `PATCH /api/management/atm-reports/:id` — revisão de um relato;
+- `POST /api/management/atms/import` — importação autorizada de dados.
 
-O SQLite local serve o desenvolvimento e os testes. Na Vercel o caminho utilizado é `/tmp`, que é temporário. Por isso o serviço identifica esse modo em `/api/health`, desliga relatos e importações de produção e não afirma que os dados ficam guardados entre instâncias. A autenticação e a sessão podem igualmente ser transitórias.
+As rotas de gestão exigem sessão autorizada e as mutações também exigem CSRF.
 
-Ainda não foi configurada nem implementada uma base de dados durável para produção. **Não basta adicionar uma variável de ambiente** para activar relatos: antes é preciso implementar e testar uma ligação real a um serviço persistente, com migração das tabelas e credenciais fora do Git. Mais pormenores em [docs/seguranca-e-limitacoes.md](docs/seguranca-e-limitacoes.md) e [docs/github-vercel.md](docs/github-vercel.md).
+## Persistência e limitações de produção
 
-## Compatibilidade e segurança
+O SQLite local é adequado para desenvolvimento e testes. Na Vercel, o caminho `/tmp` é temporário; por isso, a aplicação identifica esse modo, desliga relatos e importações de produção e não afirma que os dados permanecem entre instâncias.
 
-As rotas, tabelas e dados antigos de água são mantidos como legado; a interface pública nova já não os apresenta. As consultas SQL usam parâmetros, os formulários têm validação e CSRF, o HTML escapa valores dinâmicos, as sessões não são públicas e a política do browser só permite pedir geolocalização à origem da aplicação. A localização do dispositivo só é pedida após acção explícita; não é anexada aos relatos nem guardada.
+Ainda é necessário implementar e testar uma base de dados durável para produção, incluindo migração das tabelas e gestão segura das credenciais. Mais informações:
+
+- [Segurança e limitações](docs/seguranca-e-limitacoes.md);
+- [GitHub e Vercel](docs/github-vercel.md);
+- [Fontes e dados](docs/fontes-e-dados.md).
+
+## Segurança
+
+- Consultas SQL parametrizadas;
+- Validação dos formulários;
+- Protecção CSRF nas mutações;
+- Escape de valores dinâmicos no HTML;
+- Sessões protegidas;
+- Geolocalização apenas após acção explícita;
+- A localização do dispositivo não é anexada aos relatos nem guardada.
+
+Não coloques palavras-passe, tokens ou chaves privadas no repositório.
+
+## Autor
+
+**Benjamim Tanislau José Cacuengue**  
+Informática · Desenvolvimento web · Suporte técnico
